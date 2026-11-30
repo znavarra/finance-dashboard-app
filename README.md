@@ -1,4 +1,4 @@
-﻿# Finance Dashboard (web app)
+# Finance Dashboard (web app)
 
 A personal finance planning app that runs entirely in your browser, built from a
 private desktop project. Python runs on the device through Pyodide, so nothing is

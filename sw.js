@@ -1,6 +1,6 @@
 // Keeps every file the app needs, so it opens and runs offline.
 // The build fills in VERSION and ASSETS.
-const VERSION = "31bff457b01d";
+const VERSION = "38e9360418fc";
 const ASSETS = [
   "./",
   "app.js",
