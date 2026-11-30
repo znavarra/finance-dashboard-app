@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en" class="web">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Finance Dashboard</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Finance">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <script src="bridge.js"></script>
+  <link rel="stylesheet" href="style.css">
+  <script src="plotly.min.js"></script>
+</head>
+<body>
+  <aside class="inputs">
+    <div class="actions">
+      <button id="save" disabled>Save</button>
+      <button id="revert" class="quiet" disabled>Revert</button>
+      <span id="dirty" class="muted"></span>
+      <button id="inputs-close" class="quiet only-narrow" type="button">Done</button>
+    </div>
+    <div class="actions secondary">
+      <button id="backup" class="quiet" type="button">Back up</button>
+      <button id="restore" class="quiet" type="button">Restore</button>
+      <input id="restore-file" type="file" accept=".zip,application/zip" hidden>
+    </div>
+
+    <form id="form" autocomplete="off">
+      <fieldset>
+        <legend>About you</legend>
+        <label>Age (for loan age limits)
+          <input data-path="profile.age" type="number" step="1" min="18" max="80"></label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Income</legend>
+        <label>Net income per year (₱)
+          <input data-path="profile.income.annual_net" type="number" step="10000" min="0"></label>
+        <label>Yearly raise (%)
+          <input data-path="profile.income.growth_rate" data-scale="100" type="number" step="0.5"></label>
+        <label>Each promotion adds (₱ per year)
+          <input data-path="profile.income.promotion_raise" type="number" step="10000" min="0"></label>
+        <label>Promotion years
+          <input data-path="profile.income.promotion_years" data-list type="text"></label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Saving and investing</legend>
+        <label>Savings rate (%)
+          <input data-path="profile.savings_rate" data-scale="100" type="number" step="1" min="0" max="100"></label>
+        <label>Current investments (₱)
+          <input data-path="profile.assets.investments" type="number" step="10000" min="0"></label>
+        <label>Emergency fund (₱)
+          <input data-path="profile.assets.emergency_fund" type="number" step="10000" min="0"></label>
+        <label>Rent per month (₱)
+          <input data-path="profile.housing.monthly_rent" type="number" step="1000" min="0"></label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Goal</legend>
+        <label>Name
+          <input data-path="profile.goal.name" data-text type="text"></label>
+        <label>Target amount (₱)
+          <input data-path="profile.goal.target_amount" type="number" step="100000" min="0"></label>
+        <label>Target year
+          <input data-path="profile.goal.target_year" type="number" step="1" min="1"></label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Assumptions</legend>
+        <label>Inflation (%)
+          <input data-path="assumptions.annual_inflation" data-scale="100" type="number" step="0.25"></label>
+        <label>Raise variation (±%)
+          <input data-path="assumptions.salary_uncertainty.growth_sd" data-scale="100" type="number" step="0.5" min="0"></label>
+        <label>Lower historical returns by (% a year)
+          <input data-path="assumptions.strategy.return_haircut" data-scale="100" type="number" step="0.5"></label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Simulation</legend>
+        <label>Method
+          <select data-path="assumptions.strategy.method" data-text>
+            <option value="cycles">Business-cycle bootstrap</option>
+            <option value="bootstrap">Historical block bootstrap</option>
+            <option value="parametric">Parametric Monte Carlo</option>
+          </select></label>
+        <label>History used
+          <select data-path="assumptions.strategy.window" data-text>
+            <option value="proxied">About 20 years, with stand-ins</option>
+            <option value="actual">Actual fund history only</option>
+          </select></label>
+        <label>Block length (months)
+          <input data-path="assumptions.strategy.block_months" type="number" step="1" min="1" max="60"></label>
+        <label>Paths in full run
+          <input data-path="assumptions.simulation.paths" type="number" step="1000" min="100"></label>
+        <label>Seed
+          <input data-path="assumptions.simulation.seed" type="number" step="1" min="0"></label>
+      </fieldset>
+    </form>
+    <p class="muted small">Your files: <span id="data-dir"></span></p>
+  </aside>
+
+  <main class="outputs">
+    <div id="banner" class="banner" hidden role="alert"></div>
+
+    <nav class="tabs" role="tablist">
+      <button id="inputs-open" class="quiet only-narrow" type="button">Inputs</button>
+      <button class="tab active" data-tab="overview" role="tab" aria-selected="true">Overview</button>
+      <button class="tab" data-tab="strategies" role="tab" aria-selected="false">Strategies</button>
+      <button class="tab" data-tab="home" role="tab" aria-selected="false">Home</button>
+      <button class="tab" data-tab="loans" role="tab" aria-selected="false">Loans &amp; savings</button>
+      <button class="tab" data-tab="vehicles" role="tab" aria-selected="false">Vehicles</button>
+      <div class="run-status" aria-live="polite">
+        <span id="run-text" class="muted"></span>
+        <progress id="run-bar" max="1" value="0" hidden></progress>
+      </div>
+      <div class="segmented" role="group" aria-label="Value basis">
+        <button id="basis-nominal" class="active" aria-pressed="true">Nominal</button>
+        <button id="basis-real" aria-pressed="false">Real</button>
+      </div>
+      <button id="export" class="quiet">Export</button>
+    </nav>
+
+    <section id="tab-overview" class="tab-page">
+      <header class="hero">
+        <div class="hero-label" id="hero-label"></div>
+        <div class="hero-number" id="hero-number">–</div>
+        <p class="hero-range" id="hero-range"></p>
+      </header>
+
+      <section class="tiles">
+        <div class="tile">
+          <div class="tile-label" id="goal-label"></div>
+          <div class="tile-value" id="goal-value">–</div>
+          <p class="tile-note" id="goal-note"></p>
+        </div>
+        <div class="tile">
+          <div class="tile-label">First reached</div>
+          <div class="tile-value" id="goal-year">–</div>
+          <p class="tile-note">Median path, cash after selling</p>
+        </div>
+        <div class="tile">
+          <div class="tile-label">Rent as a share of expenses</div>
+          <div class="tile-value" id="rent-share">–</div>
+          <p class="tile-note">This year</p>
+        </div>
+      </section>
+
+      <p class="notice" id="notice"></p>
+
+      <div class="chart" id="chart-net-worth"></div>
+      <div class="chart" id="chart-income"></div>
+
+      <section class="panel">
+        <h2>Year by year, median path</h2>
+        <table>
+          <thead>
+            <tr><th>Year</th><th>Net income</th><th>Savings</th><th>Expenses</th><th>Investments</th><th>Net worth</th></tr>
+          </thead>
+          <tbody id="table-body"></tbody>
+        </table>
+      </section>
+    </section>
+
+    <section id="tab-strategies" class="tab-page" hidden>
+      <p class="notice" id="strategy-notice"></p>
+      <div class="chart chart-tall" id="chart-range"></div>
+
+      <section class="panel">
+        <h2>Comparison with your baseline</h2>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Strategy</th><th>Median</th><th>80% of paths</th><th>Beats baseline</th>
+                <th>Median difference from baseline</th><th>Worst drop, typical / bad case</th>
+                <th>Goal success</th><th>Goal reached</th>
+              </tr>
+            </thead>
+            <tbody id="compare-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Side by side</h2>
+        <div class="pickers">
+          <label>Left<select id="fan-a"></select></label>
+          <label>Right<select id="fan-b"></select></label>
+        </div>
+        <div class="fan-pair">
+          <div class="chart chart-flat" id="chart-fan-a"></div>
+          <div class="chart chart-flat" id="chart-fan-b"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Does the result hold under other choices?</h2>
+        <p class="muted small" id="robustness-note">Available after the full run finishes.</p>
+        <div class="table-scroll">
+          <table id="robustness-table"></table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Business cycles</h2>
+        <p class="muted small" id="cycle-note"></p>
+        <div class="table-scroll"><table id="cycle-table"></table></div>
+        <h3 class="subhead">Each strategy through set cycles</h3>
+        <p class="muted small" id="cycle-scenario-note">Available after the full run finishes.</p>
+        <div class="table-scroll"><table id="cycle-scenario-table"></table></div>
+        <h3 class="subhead">Cycle settings</h3>
+        <div id="cycle-settings" class="editor-grid"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Stress periods, in pesos</h2>
+        <p class="muted small">Each strategy's starting mix in real past periods, before new money. Results before a fund's start use its stand-in.</p>
+        <div class="table-scroll">
+          <table id="stress-table"></table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Every mix of your three funds</h2>
+        <p class="muted small">For seeing how sensitive results are to weights, not for choosing a single best mix. Differences between nearby mixes are mostly noise.</p>
+        <div class="pickers">
+          <label>Show
+            <select id="sweep-metric">
+              <option value="goal">Goal success</option>
+              <option value="median">Median end value</option>
+            </select></label>
+          <button id="sweep-run" class="quiet">Run weight grid</button>
+        </div>
+        <div class="chart" id="chart-sweep" hidden></div>
+      </section>
+
+      <section class="panel">
+        <h2>Edit strategies</h2>
+        <div id="strategy-editor"></div>
+        <button id="strategy-add" class="quiet">Add strategy</button>
+      </section>
+
+      <section class="panel">
+        <h2>What these results assume</h2>
+        <ul class="notes" id="notes"></ul>
+      </section>
+    </section>
+
+    <section id="tab-home" class="tab-page" hidden>
+      <p class="notice" id="home-notice"></p>
+      <section class="tiles" id="home-tiles"></section>
+      <div class="chart" id="chart-home-curve"></div>
+      <div class="chart chart-short" id="chart-home-range"></div>
+
+      <section class="panel">
+        <h2>Buying as soon as you can afford it, compared with staying as you are</h2>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th>Option</th><th>Able to move</th><th>Net worth at the end: median (80% of paths)</th>
+                <th>Beats staying</th><th>Median difference</th>
+                <th>Monthly cost when moving</th><th>Savings rate after moving</th><th>Ran short</th></tr>
+            </thead>
+            <tbody id="home-body"></tbody>
+          </table>
+        </div>
+        <p class="muted small">Net worth counts the home as if sold, after selling costs, minus what is still owed. "Ran short" means housing costs were more than savings and the portfolio together.</p>
+      </section>
+
+      <section class="panel">
+        <h2>If you buy in a particular year</h2>
+        <div class="pickers"><label>Option<select id="home-year-option"></select></label></div>
+        <p class="muted small" id="home-year-note"></p>
+        <div class="table-scroll"><table id="home-year-table"></table></div>
+      </section>
+
+      <section class="panel">
+        <h2>If home prices grow faster or slower</h2>
+        <p class="muted small" id="home-scenario-note"></p>
+        <div class="table-scroll"><table id="home-scenario-table"></table></div>
+      </section>
+
+      <section class="panel">
+        <h2>Edit home options</h2>
+        <div id="housing-settings" class="editor-grid editor-settings"></div>
+        <div id="housing-editor"></div>
+        <div class="pickers">
+          <button id="home-add-buy" class="quiet">Add a home to buy</button>
+          <button id="home-add-rent" class="quiet">Add a rental</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Limits of the price data</h2>
+        <ul class="notes">
+          <li>Prices come from a handful of asking prices, not sales. Condo prices vary widely, mostly by size, so set the price for the unit you have in mind.</li>
+          <li>The BSP home price index is short and quarterly. It rose 4.5% in the year to Q1 2026, after condo growth of 3.2% and Metro Manila growth of 2.3% in Q3 2025. That is too little history to fit a forecast, so prices follow simulated inflation plus the spread you choose, with yearly variation.</li>
+          <li>Rents and running costs grow with inflation. Mortgage rates reprice with inflation after each fixing period. Salary is not linked to either.</li>
+          <li>Pag-IBIG promo rates are not used, since you plan to buy later.</li>
+        </ul>
+      </section>
+    </section>
+
+    <section id="tab-loans" class="tab-page" hidden>
+      <section class="panel">
+        <h2>Home loans</h2>
+        <div class="pickers"><label>For<select id="loan-option"></select></label></div>
+        <p class="muted small" id="loan-note"></p>
+        <div class="table-scroll"><table id="loan-table"></table></div>
+      </section>
+
+      <section class="panel">
+        <h2>Car loans</h2>
+        <p class="muted small" id="car-note"></p>
+        <div class="table-scroll"><table id="car-table"></table></div>
+      </section>
+
+      <section class="panel">
+        <h2>Other loans you can get</h2>
+        <p class="muted small">General-purpose loans, listed for reference. They aren't part of the home or car comparisons.</p>
+        <div class="table-scroll"><table id="other-loan-table"></table></div>
+      </section>
+
+      <section class="panel">
+        <h2>Where idle cash could go</h2>
+        <p class="muted small">Each vehicle held alone for the whole horizon, after buying and selling costs and tax, as a yearly rate in pesos. Ranked by the median, which is not the same as best for you: check the low case, the drop and the flags.</p>
+        <div class="table-scroll"><table id="savings-table"></table></div>
+      </section>
+
+      <section class="panel">
+        <h2>Same index, different platforms</h2>
+        <p class="muted small" id="platform-note">Available after the full run finishes.</p>
+        <div class="chart chart-short" id="chart-platforms" hidden></div>
+        <div class="table-scroll"><table id="platform-table"></table></div>
+      </section>
+    </section>
+
+    <section id="tab-vehicles" class="tab-page" hidden>
+      <p class="notice">To add a vehicle or update a rate, edit <code>instruments.yaml</code> in your files. The app picks up the change on its own.</p>
+      <section class="panel">
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th>Vehicle</th><th>Platform</th><th>Returns</th><th>Lock-in</th><th>Last verified</th><th>Data</th></tr>
+            </thead>
+            <tbody id="vehicle-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
